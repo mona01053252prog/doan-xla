@@ -1,10 +1,9 @@
 """Giao dien phan tich anh day mat: Phan doan mach mau (DRIVE, HRF) va IDRiD2."""
 
+
 import json
-from pathlib import Path
 
 import cv2
-import joblib
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -13,69 +12,42 @@ import streamlit as st
 from PIL import Image
 from scipy import ndimage
 
-from data_prep import (
-    IDRID_SEGMENTATION_LABELS,
-    list_hrf,
-    list_idrid_segmentation,
-    list_refuge2,
-    load_hrf_item,
-    load_idrid_segmentation_item,
-    load_refuge2_item,
-    load_split,
-)
-from idrid_lesion_model import load_lesion_model, predict_lesion_mask
-from idrid_models import (
+from retina.data.prep import IDRID_SEGMENTATION_LABELS
+from retina.idrid.lesion_model import predict_lesion_mask
+from retina.idrid.models import (
     DR_GRADE_NAMES,
     EDMA_RISK_NAMES,
     extract_grading_features,
-    grading_paths,
 )
-from idrid_outputs import (
+from retina.idrid.outputs import (
     save_idrid_prediction_visualizations,
     save_idrid_visualizations,
 )
-from image_quality import assess_image_quality
-from medical_report import (
-    MEASUREMENT_METADATA,
-    _overlay,
-    create_report,
-    render_skeleton_topology,
-    vessel_measurements,
-)
-from pipeline import (
-    create_error_map,
-    evaluate_single_image_baselines,
-    metrics,
-    segment_with_steps,
-)
-from refuge_pipeline import (
-    compute_cdr_metrics,
+from retina.vessels.quality import assess_image_quality
+from retina.vessels.report import MEASUREMENT_METADATA, _overlay, create_report
+from retina.vessels.pipeline import evaluate_single_image_baselines
+from retina.optic_disc.pipeline import (
     crop_optic_disc_roi,
-    evaluate_refuge_prediction,
     render_od_oc_mask_map,
     render_od_oc_overlay,
-    segment_od_oc_with_steps,
 )
-
-BASE = Path(__file__).resolve().parent
-ARCHIVE = BASE / "archive"
-OUTPUT = BASE / "output"
-IDRID_OUTPUT = OUTPUT / "idrid2"
-
-OVERLAY_COLOR_PRESETS = {
-    "Xanh lục (Tương phản cao)": (0, 230, 118),
-    "Xanh lam (Cyan)": (0, 210, 255),
-    "Vàng sáng": (255, 214, 0),
-    "Đỏ": (255, 64, 64),
-}
-
-LESION_COLOR_MAP = {
-    "OD": ("Đĩa thị (OD)", (0, 210, 255)),
-    "EX": ("Xuất tiết cứng (EX)", (255, 214, 0)),
-    "SE": ("Xuất tiết mềm (SE)", (56, 189, 248)),
-    "HE": ("Xuất huyết (HE)", (244, 63, 94)),
-    "MA": ("Vi phình mạch (MA)", (0, 230, 118)),
-}
+from ui.helpers import (
+    ARCHIVE,
+    IDRID_OUTPUT,
+    LESION_COLOR_MAP,
+    OUTPUT,
+    OVERLAY_COLOR_PRESETS,
+    _cached_refuge_pipeline,
+    _cached_vessel_pipeline,
+    _colorize_heatmap,
+    _load_grading_artifact,
+    _load_lesion_artifact,
+    _render_quality_and_channels_section,
+    _render_threshold_histogram,
+)
+from ui.sidebar import TASK_NAMES, select_dataset
+from ui.compare import render_comparison_page
+from ui.vessel_view import render_comparison
 
 st.set_page_config(
     page_title="Phân tích ảnh đáy mắt",
@@ -86,370 +58,68 @@ st.set_page_config(
 st.markdown(
     """
 <style>
-  .block-container { padding-top: 1.5rem; padding-bottom: 2rem; max-width: 1420px; }
-  div[data-testid="stMetricValue"] { font-size: 1.35rem; }
+  .block-container { padding-top: 3.75rem; padding-bottom: 3rem; max-width: 1160px; }
+  div[data-testid="stMetricValue"] { font-size: 1.55rem; font-weight: 650; }
+  .block-container h1 { font-size: clamp(1.6rem, 3vw, 2.15rem); letter-spacing: -.035em; padding-top: 0; }
+  [data-testid="stSidebar"] h3 { color: var(--st-primary-color, #5ACBB8); }
+  [data-testid="stImage"] img { border-radius: 12px; }
+  [data-baseweb="tab"][aria-selected="true"] p { font-weight: 650; }
+  [data-baseweb="tab-list"] { gap: 1.4rem; overflow-x: auto; }
 </style>
 """,
     unsafe_allow_html=True,
 )
 
 
-@st.cache_resource
-def _load_grading_artifact(path, modified_time):
-    del modified_time
-    artifact = joblib.load(path)
-    if artifact.get("feature_version") != 1:
-        raise ValueError(f"Unsupported IDRiD2 grading model artifact: {path}")
-    return artifact
-
-
-@st.cache_resource
-def _load_lesion_artifact(path, label, modified_time):
-    del modified_time
-    return load_lesion_model(path, expected_label=label)
-
-
-@st.cache_data(show_spinner=False)
-def _cached_vessel_pipeline(
-    dataset_key,
-    image_id,
-    rgb,
-    fov,
-    gt,
-    min_size,
-    factor,
-    clip_limit,
-    normalize_scale,
-):
-    del dataset_key, image_id
-    steps = segment_with_steps(
-        rgb,
-        fov,
-        min_size=min_size,
-        factor=factor,
-        clip_limit=clip_limit,
-        normalize_scale=normalize_scale,
-    )
-    mask = steps["final_mask"]
-    score = steps["vesselness"]
-    measurements, skeleton = vessel_measurements(mask, fov)
-    skel_rgb = render_skeleton_topology(skeleton, fov)
-    quality = metrics(mask, gt, score, fov) if gt is not None else None
-    err_map = create_error_map(mask, gt, fov) if gt is not None else None
-    return {
-        "steps": steps,
-        "mask": mask,
-        "score": score,
-        "measurements": measurements,
-        "skeleton": skeleton,
-        "skeleton_rgb": skel_rgb,
-        "quality": quality,
-        "error_map": err_map,
-    }
-
-
-@st.cache_data(show_spinner=False)
-def _cached_refuge_pipeline(
-    split,
-    image_id,
-    rgb,
-    fov,
-    gt_disc,
-    gt_cup,
-    disc_percentile,
-    cup_rel_level,
-    roi_radius_ratio,
-):
-    del split, image_id
-    steps = segment_od_oc_with_steps(
-        rgb,
-        fov,
-        disc_percentile=disc_percentile,
-        cup_rel_level=cup_rel_level,
-        roi_radius_ratio=roi_radius_ratio,
-    )
-    eval_res = (
-        evaluate_refuge_prediction(
-            steps["pred_disc"], steps["pred_cup"], gt_disc, gt_cup
-        )
-        if (gt_disc is not None and gt_cup is not None)
-        else None
-    )
-    pred_cdr = (
-        eval_res["pred_cdr"]
-        if eval_res is not None
-        else compute_cdr_metrics(steps["pred_disc"], steps["pred_cup"])
-    )
-    return {
-        "steps": steps,
-        "eval": eval_res,
-        "pred_cdr": pred_cdr,
-    }
-
-
-def _colorize_heatmap(score_map, fov=None):
-    """Convert a [0, 1] vesselness map into an Inferno heatmap."""
-    norm_u8 = np.clip(score_map * 255.0, 0, 255).astype(np.uint8)
-    colored_bgr = cv2.applyColorMap(norm_u8, cv2.COLORMAP_INFERNO)
-    colored_rgb = cv2.cvtColor(colored_bgr, cv2.COLOR_BGR2RGB)
-    if fov is not None:
-        colored_rgb[~np.asarray(fov, dtype=bool)] = [12, 16, 24]
-    return colored_rgb
-
-
-def _render_threshold_histogram(valid_sqrt_values, otsu_raw, scaled_threshold):
-    """Plot the vesselness sqrt histogram compatible with both light and dark themes."""
-    fig, ax = plt.subplots(figsize=(6.4, 2.8), dpi=120)
-    fig.patch.set_facecolor("#111827")
-    ax.set_facecolor("#111827")
-
-    vals = valid_sqrt_values[valid_sqrt_values > 0.01]
-    if vals.size == 0:
-        vals = valid_sqrt_values
-
-    ax.hist(
-        vals,
-        bins=60,
-        color="#38bdf8",
-        alpha=0.8,
-        edgecolor="none",
-        label="Phân bố √v (pixel > 0.01 trong FOV)",
-    )
-    ax.axvline(
-        otsu_raw,
-        color="#fbbf24",
-        linestyle="--",
-        linewidth=1.6,
-        label=f"Ngưỡng Otsu gốc = {otsu_raw:.4f}",
-    )
-    ax.axvline(
-        scaled_threshold,
-        color="#f43f5e",
-        linestyle="-",
-        linewidth=2.0,
-        label=f"Ngưỡng thực tế T = {scaled_threshold:.4f}",
-    )
-    ax.set_title(
-        "Phân bố đáp ứng mạch √v và vị trí ngưỡng cắt T",
-        fontsize=9.5,
-        color="#f8fafc",
-        pad=8,
-    )
-    ax.set_xlabel("Giá trị đáp ứng √v", fontsize=8.5, color="#cbd5e1")
-    ax.set_ylabel("Số lượng pixel", fontsize=8.5, color="#cbd5e1")
-    ax.tick_params(colors="#cbd5e1", labelsize=8)
-    for spine in ax.spines.values():
-        spine.set_color("#334155")
-    ax.grid(alpha=0.2, linestyle=":", color="#94a3b8")
-    legend = ax.legend(fontsize=8, facecolor="#1e293b", edgecolor="#334155")
-    for text in legend.get_texts():
-        text.set_color("#f8fafc")
-    fig.tight_layout()
-    return fig
-
-
-def _render_quality_and_channels_section(rgb, fov, q_report):
-    """Render optical quality table and RGB channel viewer."""
-    st.markdown("##### Chỉ số chất lượng quang học của ảnh")
-    rows = [
-        {
-            "Chỉ số": item["label"],
-            "Giá trị": round(item["value"], 2),
-            "Đơn vị": item["unit"],
-            "Nhận định": item["status"],
-            "Giải thích": item["description"],
-        }
-        for item in q_report["assessments"]
-    ]
-    st.dataframe(rows, width="stretch", hide_index=True)
-
-    st.markdown("##### Khảo sát tách kênh màu RGB & cân bằng mức xám cục bộ CLAHE")
-    c_col1, c_col2 = st.columns([1.5, 1.0])
-    channel_names = {
-        "Kênh Xanh lá (Green — độ tương phản mạch máu cao nhất)": 1,
-        "Kênh Đỏ (Red — phản xạ lớp sâu và đĩa thị)": 0,
-        "Kênh Xanh dương (Blue — nhạy với tán xạ)": 2,
-    }
-    selected_label = c_col1.selectbox(
-        "Kênh màu", list(channel_names), key="inspector_channel"
-    )
-    clip_val = c_col2.slider(
-        "Hệ số CLAHE clipLimit",
-        min_value=1.0,
-        max_value=5.0,
-        value=2.0,
-        step=0.5,
-        key="inspector_clahe_clip",
-    )
-    ch_idx = channel_names[selected_label]
-    raw_ch = rgb[:, :, ch_idx]
-    enh_ch = cv2.createCLAHE(
-        clipLimit=float(clip_val), tileGridSize=(8, 8)
-    ).apply(raw_ch)
-    if fov is not None:
-        enh_ch = enh_ch.copy()
-        enh_ch[~np.asarray(fov, dtype=bool)] = 0
-
-    img_col1, img_col2, img_col3 = st.columns(3)
-    img_col1.image(rgb, caption="Ảnh gốc (RGB)", width="stretch")
-    img_col2.image(raw_ch, caption="Kênh màu gốc", clamp=True, width="stretch")
-    img_col3.image(
-        enh_ch,
-        caption=f"Sau CLAHE (clipLimit = {clip_val:.1f})",
-        clamp=True,
-        width="stretch",
-    )
-
-
 # ==================== SIDEBAR ====================
-st.sidebar.subheader("Cấu hình dữ liệu")
+st.sidebar.markdown("### :material/visibility: Retina Lab")
+workspace = st.sidebar.radio("Chế độ xem", ["Phân tích một ảnh", "So sánh hai mắt"],
+                             key="workspace")
+if workspace == "So sánh hai mắt":
+    try:
+        render_comparison_page(ARCHIVE)
+    except (OSError, ValueError) as error:
+        st.error(f"Không thể đối chiếu ảnh. {error}")
+    st.stop()
 
-task = st.sidebar.selectbox(
-    "Bài toán",
-    [
-        "Mạch máu - DRIVE",
-        "Mạch máu - HRF (đánh giá ngoài)",
-        "Đĩa thị & Lõm đĩa thị (Glaucoma) - REFUGE2",
-        "Ground truth tổn thương/cấu trúc - IDRiD2",
-        "Phân độ DR - IDRiD2",
-    ],
-    key="task_selector",
+task, split, image_id, item, dataset_name, report_dir, is_vessel_task = select_dataset(
+    ARCHIVE, OUTPUT
 )
-
-if task == "Mạch máu - DRIVE":
-    split = st.sidebar.selectbox(
-        "Tập dữ liệu DRIVE", ["training", "test"], key="drive_split"
-    )
-    root = ARCHIVE / "DRIVE"
-    items = load_split(str(root), split)
-    if not items:
-        st.error(f"Không tìm thấy ảnh trong {root / split / 'images'}")
-        st.stop()
-    image_id = st.sidebar.selectbox(
-        "Mã ảnh", [item["id"] for item in items], key="drive_image_id"
-    )
-    item = next(value for value in items if value["id"] == image_id)
-    dataset_name = f"DRIVE / {split}"
-    report_dir = OUTPUT / "medical_reports" / "DRIVE" / split
-    is_vessel_task = True
-elif task == "Mạch máu - HRF (đánh giá ngoài)":
-    root = ARCHIVE / "HRF"
-    try:
-        items = list_hrf(root)
-    except (FileNotFoundError, ValueError) as error:
-        st.error(str(error))
-        st.stop()
-    group_labels = {
-        "h": "Khỏe mạnh (Healthy)",
-        "dr": "Võng mạc tiểu đường (DR)",
-        "g": "Tăng nhãn áp (Glaucoma)",
-    }
-    image_id = st.sidebar.selectbox(
-        "Mã ảnh HRF",
-        [item["id"] for item in items],
-        format_func=lambda x: f"{x} ({group_labels.get(x.rsplit('_', 1)[-1].lower(), x)})",
-        key="hrf_image_id",
-    )
-    item = load_hrf_item(next(value for value in items if value["id"] == image_id))
-    dataset_name = "HRF / external"
-    report_dir = OUTPUT / "medical_reports" / "HRF" / "external"
-    is_vessel_task = True
-elif task == "Đĩa thị & Lõm đĩa thị (Glaucoma) - REFUGE2":
-    split = st.sidebar.selectbox(
-        "Tập dữ liệu REFUGE2", ["train", "val", "test"], key="refuge_split"
-    )
-    root = ARCHIVE / "refuge2"
-    try:
-        items = list_refuge2(root, split)
-    except (FileNotFoundError, ValueError) as error:
-        st.error(str(error))
-        st.stop()
-    group_by_id = {entry["id"]: entry["group"] for entry in items}
-    image_id = st.sidebar.selectbox(
-        "Mã ảnh REFUGE2",
-        [entry["id"] for entry in items],
-        format_func=lambda x: f"{x} ({group_by_id.get(x, '')})",
-        key="refuge_image_id",
-    )
-    item = load_refuge2_item(next(entry for entry in items if entry["id"] == image_id))
-    dataset_name = f"REFUGE2 / {split} ({item['group']})"
-    is_vessel_task = False
-elif task == "Phân độ DR - IDRiD2":
-    split = st.sidebar.selectbox(
-        "Tập dữ liệu IDRiD2", ["test", "training"], key="grading_split"
-    )
-    root = ARCHIVE / "Idrid2"
-    try:
-        items = grading_paths(root, split)
-    except (FileNotFoundError, ValueError) as error:
-        st.error(str(error))
-        st.stop()
-    image_id = st.sidebar.selectbox(
-        "Mã ảnh", [entry["id"] for entry in items], key="grading_image_id"
-    )
-    item = dict(next(entry for entry in items if entry["id"] == image_id))
-    with Image.open(item["image_path"]) as source:
-        item["rgb"] = np.asarray(source.convert("RGB"))
-    item["fov"] = np.max(item["rgb"], axis=2) > 8
-    dataset_name = f"IDRiD2 Phân độ DR / {split}"
-    is_vessel_task = False
-else:
-    split = st.sidebar.selectbox(
-        "Tập dữ liệu IDRiD2", ["training", "test"], key="idrid_split"
-    )
-    root = ARCHIVE / "Idrid2"
-    try:
-        items = list_idrid_segmentation(str(root), split)
-    except (FileNotFoundError, ValueError) as error:
-        st.error(str(error))
-        st.stop()
-    image_id = st.sidebar.selectbox(
-        "Mã ảnh", [item["id"] for item in items], key="idrid_image_id"
-    )
-    item = load_idrid_segmentation_item(
-        next(value for value in items if value["id"] == image_id)
-    )
-    item["fov"] = np.max(item["rgb"], axis=2) > 8
-    dataset_name = f"IDRiD2 Phân đoạn tổn thương / {split}"
-    is_vessel_task = False
 
 
 # ==================== HEADER ====================
 h, w = item["rgb"].shape[:2]
 q_report = assess_image_quality(item["rgb"], item.get("fov"))
-ind = q_report["indicators"]
-
-st.subheader("Hệ thống Phân tích Hình ảnh Đáy mắt")
-st.caption(
-    f"Bộ dữ liệu: {dataset_name}  |  Mã ảnh: {image_id}  |  "
-    f"Kích thước: {w} × {h} px  |  "
-    f"Độ sáng TB: {ind['brightness_mean']:.1f}  |  "
-    f"Tương phản (P90–P10): {ind['contrast_p90_p10']:.1f}  |  "
-    f"Phương sai Laplacian: {ind['sharpness_laplacian_variance']:.1f}"
-)
+st.caption(f"{dataset_name}   /   Ảnh {image_id}   ·   {w} × {h} px")
+st.title("Tách mạch máu võng mạc" if is_vessel_task else TASK_NAMES[task])
+if "IDRiD2" in task:
+    st.info("Mô hình thử nghiệm còn nhiều sai số. Không dùng kết quả để chẩn đoán.")
+elif not is_vessel_task:
+    st.write("So sánh hai đường viền để xem lõm đĩa thị chiếm bao nhiêu chiều cao của đĩa thị.")
+elif "HRF" in task:
+    st.caption("HRF dùng để kiểm tra trên bộ ảnh khác. Mặc định ứng dụng chuẩn hóa tỷ lệ trước khi tách mạch.")
 
 
 # ==================== VESSEL TASKS (DRIVE & HRF) ====================
 if is_vessel_task:
-    st.sidebar.divider()
-    st.sidebar.subheader("Tham số Pipeline phân đoạn")
+    settings = st.sidebar.expander("Điều chỉnh thuật toán")
 
     default_norm_scale = task == "Mạch máu - HRF (đánh giá ngoài)"
-    if st.sidebar.button("Đặt lại tham số mặc định", width="stretch"):
+    if settings.button("Đặt lại tham số mặc định", width="stretch"):
         st.session_state["param_clahe"] = 2.0
         st.session_state["param_factor"] = 0.40
         st.session_state["param_min_size"] = 100
         st.session_state["param_norm_scale"] = default_norm_scale
 
-    clip_limit = st.sidebar.slider(
-        "CLAHE clipLimit",
+    clip_limit = settings.slider(
+        "Tăng tương phản (CLAHE)",
         min_value=1.0,
         max_value=4.0,
         value=2.0,
         step=0.2,
         key="param_clahe",
     )
-    factor = st.sidebar.slider(
+    factor = settings.slider(
         "Hệ số ngưỡng Otsu (factor)",
         min_value=0.20,
         max_value=0.80,
@@ -458,7 +128,7 @@ if is_vessel_task:
         key="param_factor",
         help="T = factor × Otsu(√v). Giảm để lấy thêm mạch nhỏ; tăng để giảm nhiễu.",
     )
-    min_size = st.sidebar.slider(
+    min_size = settings.slider(
         "Lọc vùng nhiễu nhỏ (min_size px)",
         min_value=10,
         max_value=300,
@@ -466,22 +136,21 @@ if is_vessel_task:
         step=10,
         key="param_min_size",
     )
-    normalize_scale = st.sidebar.checkbox(
+    normalize_scale = settings.checkbox(
         "Chuẩn hóa tỷ lệ FOV (~540px)",
         value=default_norm_scale,
         key="param_norm_scale",
         help="Đồng bộ kích thước vùng võng mạc về ~540px như DRIVE trước khi chạy bộ lọc Frangi.",
     )
 
-    st.sidebar.divider()
-    st.sidebar.subheader("Hiển thị lớp phủ")
-    overlay_preset = st.sidebar.selectbox(
+    settings = st.sidebar.expander("Màu và độ đậm")
+    overlay_preset = settings.selectbox(
         "Màu lớp phủ mạch máu",
         list(OVERLAY_COLOR_PRESETS),
         key="overlay_color_preset",
     )
-    overlay_alpha = st.sidebar.slider(
-        "Độ đậm lớp phủ (Opacity)",
+    overlay_alpha = settings.slider(
+        "Độ đậm lớp phủ",
         min_value=0.15,
         max_value=1.0,
         value=0.65,
@@ -508,252 +177,237 @@ if is_vessel_task:
     overlay_img = _overlay(item["rgb"], mask, color=overlay_color, alpha=overlay_alpha)
 
     tab_main, tab_steps, tab_eval = st.tabs(
-        [
-            "1. Kết quả phân đoạn & Đặc trưng hình học",
-            "2. Các bước xử lý trung gian (Pipeline)",
-            "3. Đối chiếu phương pháp & Chất lượng ảnh",
-        ]
+        ["Kết quả", "Cách tách mạch", "So sánh phương pháp"],
+        key="vessel_tabs", on_change="rerun",
     )
 
-    with tab_main:
-        v_cols = st.columns(4)
-        v_cols[0].image(item["rgb"], caption="1. Ảnh đáy mắt gốc (RGB)", width="stretch")
-        v_cols[1].image(
-            overlay_img,
-            caption=f"2. Chồng lớp mạch máu (Opacity {int(overlay_alpha * 100)}%)",
-            width="stretch",
-        )
-        v_cols[2].image(
-            analysis["skeleton_rgb"],
-            caption="3. Skeleton (Đỏ: phân nhánh, Vàng: đầu mút)",
-            width="stretch",
-        )
-        if analysis["error_map"] is not None:
-            v_cols[3].image(
-                analysis["error_map"],
-                caption="4. Bản đồ sai số (Trắng: đúng, Đỏ: thừa, Xanh: sót)",
+    if tab_main.open:
+        with tab_main:
+            render_comparison(item, analysis, overlay_img, overlay_preset, image_id)
+            with st.expander("Số đo mạng mạch và bảng điểm chi tiết"):
+                col_left, col_right = st.columns([1.35, 1.0])
+
+                with col_left:
+                    st.markdown("##### Đặc trưng hình học mạng mạch (trích xuất từ mask dự đoán)")
+                    morph_rows = [
+                        {
+                            "Thông số hình học": label_vi,
+                            "Giá trị": round(measurements[key], 3)
+                            if key not in ("branch_points", "endpoint_count", "connected_components")
+                            else int(measurements[key]),
+                            "Đơn vị": unit_vi,
+                        }
+                        for key, label_vi, unit_vi, _ in MEASUREMENT_METADATA
+                        if key in measurements
+                    ]
+                    st.dataframe(morph_rows, width="stretch", hide_index=True)
+
+                with col_right:
+                    st.markdown("##### So với ảnh chuẩn")
+                    if quality:
+                        metric_names = {
+                            "Dice": "Dice (F1-Score)",
+                            "IoU": "IoU (Jaccard Index)",
+                            "Sens": "Độ nhạy",
+                            "Precision": "Độ chính xác dương tính",
+                            "Spec": "Specificity (Độ đặc hiệu)",
+                            "Acc": "Accuracy (Độ chính xác)",
+                            "AUC": "ROC-AUC",
+                        }
+                        q_rows = [
+                            {"Chỉ số đánh giá": label_vi, "Giá trị": round(quality[k], 4)}
+                            for k, label_vi in metric_names.items()
+                            if k in quality
+                        ]
+                        st.dataframe(q_rows, width="stretch", hide_index=True)
+                    else:
+                        st.info(
+                            "Ảnh thuộc tập Test không đi kèm file Ground Truth nên không tính các chỉ số Dice, IoU, Sensitivity, Specificity, AUC."
+                        )
+
+            with st.expander("Xuất báo cáo"):
+                b_col1, b_col2 = st.columns(2)
+                report_key = (dataset_name, image_id, factor, min_size, clip_limit, normalize_scale, overlay_preset, overlay_alpha)
+                if b_col1.button("Tạo phiếu báo cáo HTML", type="primary", width="stretch"):
+                    create_report(
+                        item,
+                        report_dir,
+                        min_size=min_size,
+                        factor=factor,
+                        clip_limit=clip_limit,
+                        normalize_scale=normalize_scale,
+                        overlay_color=overlay_color,
+                        overlay_alpha=overlay_alpha,
+                    )
+                    st.session_state["created_report"] = report_key
+                report_path = report_dir / f"{image_id}_report.html"
+                if report_path.is_file() and st.session_state.get("created_report") == report_key:
+                    b_col2.download_button(
+                        "Tải báo cáo HTML",
+                        report_path.read_bytes(),
+                        file_name=f"{image_id}_report.html",
+                        mime="text/html",
+                        width="stretch",
+                    )
+
+    if tab_steps.open:
+        with tab_steps:
+            st.write("Đọc từ trái sang phải. Hàng trên làm nổi mạch máu. Hàng dưới chọn vùng mạch và loại nhiễu.")
+            with st.expander("Thông số đang dùng"):
+                st.write(
+                    f"CLAHE {clip_limit:.1f} · Gaussian 3×3 · Frangi σ = 1.5, 2, 2.5, 3 · "
+                    f"Ngưỡng {factor:.2f} × Otsu = {steps['threshold']:.4f} · "
+                    f"Opening disk(1) · Loại vùng ≤ {min_size} px"
+                )
+
+            row1 = st.columns(3)
+            row1[0].image(
+                steps["green"],
+                caption="Bước 1: Kênh Xanh lá (Green Channel)",
+                clamp=True,
                 width="stretch",
             )
-        else:
-            v_cols[3].image(
+            row1[1].image(
+                steps["clahe"],
+                caption=f"Bước 2: Tăng tương phản CLAHE (clip={clip_limit:.1f}) + Gaussian 3×3",
+                clamp=True,
+                width="stretch",
+            )
+            row1[2].image(
                 _colorize_heatmap(steps["vesselness_sqrt"], item.get("fov")),
-                caption="4. Đáp ứng bộ lọc Frangi (√v)",
+                caption="Bước 3: Đáp ứng bộ lọc Frangi chuẩn hóa (√v)",
                 width="stretch",
             )
 
-        st.divider()
-        col_left, col_right = st.columns([1.35, 1.0])
-
-        with col_left:
-            st.markdown("##### Đặc trưng hình học mạng mạch (trích xuất từ mask dự đoán)")
-            morph_rows = [
-                {
-                    "Thông số hình học": label_vi,
-                    "Giá trị": round(measurements[key], 3)
-                    if key not in ("branch_points", "endpoint_count", "connected_components")
-                    else int(measurements[key]),
-                    "Đơn vị": unit_vi,
-                }
-                for key, label_vi, unit_vi, _ in MEASUREMENT_METADATA
-                if key in measurements
-            ]
-            st.dataframe(morph_rows, width="stretch", hide_index=True)
-
-        with col_right:
-            st.markdown("##### Đánh giá định lượng so với Ground Truth")
-            if quality:
-                metric_names = {
-                    "Dice": "Dice (F1-Score)",
-                    "IoU": "IoU (Jaccard Index)",
-                    "Sens": "Sensitivity (Độ nhạy)",
-                    "Spec": "Specificity (Độ đặc hiệu)",
-                    "Acc": "Accuracy (Độ chính xác)",
-                    "AUC": "ROC-AUC",
-                }
-                q_rows = [
-                    {"Chỉ số đánh giá": label_vi, "Giá trị": round(quality[k], 4)}
-                    for k, label_vi in metric_names.items()
-                    if k in quality
-                ]
-                st.dataframe(q_rows, width="stretch", hide_index=True)
-            else:
-                st.info(
-                    "Ảnh thuộc tập Test không đi kèm file Ground Truth nên không tính các chỉ số Dice, IoU, Sensitivity, Specificity, AUC."
-                )
-
-            b_col1, b_col2 = st.columns(2)
-            if b_col1.button("Tạo phiếu báo cáo HTML", type="primary", width="stretch"):
-                create_report(
-                    item,
-                    report_dir,
-                    min_size=min_size,
-                    factor=factor,
-                    clip_limit=clip_limit,
-                    normalize_scale=normalize_scale,
-                    overlay_color=overlay_color,
-                    overlay_alpha=overlay_alpha,
-                )
-            report_path = report_dir / f"{image_id}_report.html"
-            if report_path.is_file():
-                b_col2.download_button(
-                    "Tải báo cáo HTML",
-                    report_path.read_bytes(),
-                    file_name=f"{image_id}_report.html",
-                    mime="text/html",
-                    width="stretch",
-                )
-
-    with tab_steps:
-        st.caption(
-            f"Trình tự xử lý: Kênh Xanh lá → CLAHE (clip={clip_limit:.1f}) & Gaussian 3×3 → "
-            f"Frangi đa tỷ lệ σ=[1.5, 2, 2.5, 3] → Ngưỡng T = {factor:.2f} × Otsu ({steps['threshold']:.4f}) → "
-            f"Opening disk(1) → Xóa vùng liên thông ≤ {min_size} px."
-        )
-
-        row1 = st.columns(3)
-        row1[0].image(
-            steps["green"],
-            caption="Bước 1: Kênh Xanh lá (Green Channel)",
-            clamp=True,
-            width="stretch",
-        )
-        row1[1].image(
-            steps["clahe"],
-            caption=f"Bước 2: Tăng tương phản CLAHE (clip={clip_limit:.1f}) + Gaussian 3×3",
-            clamp=True,
-            width="stretch",
-        )
-        row1[2].image(
-            _colorize_heatmap(steps["vesselness_sqrt"], item.get("fov")),
-            caption="Bước 3: Đáp ứng bộ lọc Frangi chuẩn hóa (√v)",
-            width="stretch",
-        )
-
-        row2 = st.columns(3)
-        row2[0].image(
-            steps["raw_mask"].astype(np.uint8) * 255,
-            caption=f"Bước 4: Nhị phân hóa T = {factor:.2f} × Otsu ({steps['threshold']:.4f})",
-            clamp=True,
-            width="stretch",
-        )
-        row2[1].image(
-            steps["opened_mask"].astype(np.uint8) * 255,
-            caption="Bước 5: Sau phép mở hình thái học Opening disk(1)",
-            clamp=True,
-            width="stretch",
-        )
-        row2[2].image(
-            steps["final_mask"].astype(np.uint8) * 255,
-            caption=f"Bước 6: Sau khi loại bỏ vùng nhỏ ≤ {min_size} px",
-            clamp=True,
-            width="stretch",
-        )
-
-        st.divider()
-        h_col1, h_col2 = st.columns([1.3, 1.0])
-        with h_col1:
-            hist_fig = _render_threshold_histogram(
-                steps["valid_sqrt_values"], steps["otsu_raw"], steps["threshold"]
+            row2 = st.columns(3)
+            row2[0].image(
+                steps["raw_mask"].astype(np.uint8) * 255,
+                caption=f"Bước 4: Nhị phân hóa T = {factor:.2f} × Otsu ({steps['threshold']:.4f})",
+                clamp=True,
+                width="stretch",
             )
-            st.pyplot(hist_fig, width="stretch")
-            plt.close(hist_fig)
-        with h_col2:
-            st.markdown("##### Thống kê thông số trung gian trên ảnh hiện tại")
-            removed_by_opening = int(
-                np.count_nonzero(steps["raw_mask"] & ~steps["opened_mask"])
+            row2[1].image(
+                steps["opened_mask"].astype(np.uint8) * 255,
+                caption="Bước 5: Sau phép mở hình thái học Opening disk(1)",
+                clamp=True,
+                width="stretch",
             )
-            removed_by_size = int(
-                np.count_nonzero(steps["opened_mask"] & ~steps["final_mask"])
+            row2[2].image(
+                steps["final_mask"].astype(np.uint8) * 255,
+                caption=f"Bước 6: Sau khi loại bỏ vùng nhỏ ≤ {min_size} px",
+                clamp=True,
+                width="stretch",
             )
-            step_stats = [
-                {"Thông số bước xử lý": "Đường kính vùng FOV ước lượng", "Giá trị": f"{steps['fov_diameter_px']:.0f} px"},
-                {"Thông số bước xử lý": "Hệ số co giãn tỷ lệ (Scale factor)", "Giá trị": f"{steps['scale_factor']:.2f}×"},
-                {"Thông số bước xử lý": "Ngưỡng Otsu gốc trên √v", "Giá trị": f"{steps['otsu_raw']:.4f}"},
-                {"Thông số bước xử lý": f"Ngưỡng thực tế T ({factor:.2f} × Otsu)", "Giá trị": f"{steps['threshold']:.4f}"},
-                {"Thông số bước xử lý": "Số pixel vượt ngưỡng T (trước hậu xử lý)", "Giá trị": f"{int(steps['raw_mask'].sum()):,} px"},
-                {"Thông số bước xử lý": "Số pixel loại bỏ bởi Opening disk(1)", "Giá trị": f"{removed_by_opening:,} px"},
-                {"Thông số bước xử lý": f"Số pixel loại bỏ bởi lọc diện tích ≤ {min_size} px", "Giá trị": f"{removed_by_size:,} px"},
-                {"Thông số bước xử lý": "Số pixel mạch máu giữ lại cuối cùng", "Giá trị": f"{int(steps['final_mask'].sum()):,} px"},
-            ]
-            st.dataframe(step_stats, width="stretch", hide_index=True)
 
-    with tab_eval:
-        if item.get("gt") is not None:
-            st.markdown("##### 1. So sánh các biến thể phương pháp (Ablation Study) trên ảnh hiện tại")
-            ablation_rows = evaluate_single_image_baselines(
-                item["rgb"], item["gt"], item["fov"]
-            )
-            if quality:
-                ablation_rows.append(
-                    {
-                        "Phương pháp": f"4. Cấu hình đang chọn (factor={factor:.2f}, min_size={min_size}, norm_scale={normalize_scale})",
-                        **quality,
-                    }
-                )
-            formatted_ablation = [
-                {
-                    "Phương pháp": row["Phương pháp"],
-                    "Dice": round(row["Dice"], 4),
-                    "IoU": round(row["IoU"], 4),
-                    "Sensitivity": round(row["Sens"], 4),
-                    "Specificity": round(row["Spec"], 4),
-                    "Accuracy": round(row["Acc"], 4),
-                    "AUC": round(row["AUC"], 4),
-                }
-                for row in ablation_rows
-            ]
-            st.dataframe(formatted_ablation, width="stretch", hide_index=True)
-
-            if task == "Mạch máu - HRF (đánh giá ngoài)":
-                st.markdown("##### 2. Ảnh hưởng của chuẩn hóa tỷ lệ không gian trên HRF (3504 × 2336 px)")
-                fixed_res = _cached_vessel_pipeline(
-                    dataset_name,
-                    image_id,
-                    item["rgb"],
-                    item["fov"],
-                    item["gt"],
-                    min_size=100,
-                    factor=0.4,
-                    clip_limit=2.0,
-                    normalize_scale=False,
-                )
-                norm_res = _cached_vessel_pipeline(
-                    dataset_name,
-                    image_id,
-                    item["rgb"],
-                    item["fov"],
-                    item["gt"],
-                    min_size=100,
-                    factor=0.4,
-                    clip_limit=2.0,
-                    normalize_scale=True,
-                )
-                hrf_compare = [
-                    {
-                        "Cấu hình tỷ lệ": "Giữ nguyên độ phân giải gốc (3504 × 2336 px, σ=[1.5..3])",
-                        **{k: round(fixed_res["quality"][k], 4) for k in ("Dice", "IoU", "Sens", "Spec", "Acc", "AUC")},
-                    },
-                    {
-                        "Cấu hình tỷ lệ": "Chuẩn hóa tỷ lệ FOV về chuẩn DRIVE (~540 px)",
-                        **{k: round(norm_res["quality"][k], 4) for k in ("Dice", "IoU", "Sens", "Spec", "Acc", "AUC")},
-                    },
-                ]
-                st.dataframe(hrf_compare, width="stretch", hide_index=True)
             st.divider()
+            h_col1, h_col2 = st.columns([1.3, 1.0])
+            with h_col1:
+                hist_fig = _render_threshold_histogram(
+                    steps["valid_sqrt_values"], steps["otsu_raw"], steps["threshold"]
+                )
+                st.pyplot(hist_fig, width="stretch")
+                plt.close(hist_fig)
+            with h_col2:
+                st.markdown("##### Thống kê thông số trung gian trên ảnh hiện tại")
+                removed_by_opening = int(
+                    np.count_nonzero(steps["raw_mask"] & ~steps["opened_mask"])
+                )
+                removed_by_size = int(
+                    np.count_nonzero(steps["opened_mask"] & ~steps["final_mask"])
+                )
+                step_stats = [
+                    {"Thông số bước xử lý": "Đường kính vùng FOV ước lượng", "Giá trị": f"{steps['fov_diameter_px']:.0f} px"},
+                    {"Thông số bước xử lý": "Hệ số co giãn tỷ lệ (Scale factor)", "Giá trị": f"{steps['scale_factor']:.2f}×"},
+                    {"Thông số bước xử lý": "Ngưỡng Otsu gốc trên √v", "Giá trị": f"{steps['otsu_raw']:.4f}"},
+                    {"Thông số bước xử lý": f"Ngưỡng thực tế T ({factor:.2f} × Otsu)", "Giá trị": f"{steps['threshold']:.4f}"},
+                    {"Thông số bước xử lý": "Số pixel vượt ngưỡng T (trước hậu xử lý)", "Giá trị": f"{int(steps['raw_mask'].sum()):,} px"},
+                    {"Thông số bước xử lý": "Số pixel loại bỏ bởi Opening disk(1)", "Giá trị": f"{removed_by_opening:,} px"},
+                    {"Thông số bước xử lý": f"Số pixel loại bỏ bởi lọc diện tích ≤ {min_size} px", "Giá trị": f"{removed_by_size:,} px"},
+                    {"Thông số bước xử lý": "Số pixel mạch máu giữ lại cuối cùng", "Giá trị": f"{int(steps['final_mask'].sum()):,} px"},
+                ]
+                st.dataframe(step_stats, width="stretch", hide_index=True)
 
-        _render_quality_and_channels_section(item["rgb"], item.get("fov"), q_report)
+    if tab_eval.open:
+        with tab_eval:
+            if item.get("gt") is not None:
+                st.markdown("##### Phương pháp nào khớp với ảnh chuẩn nhất?")
+                st.caption("So sánh trên một ảnh. Dice càng gần 1, vùng mạch tìm được càng khớp với bản đánh dấu chuẩn.")
+                ablation_rows = evaluate_single_image_baselines(
+                    item["rgb"], item["gt"], item["fov"]
+                )
+                if quality:
+                    ablation_rows.append(
+                        {
+                            "Phương pháp": f"4. Cấu hình đang chọn (factor={factor:.2f}, min_size={min_size}, norm_scale={normalize_scale})",
+                            **quality,
+                        }
+                    )
+                formatted_ablation = [
+                    {
+                        "Phương pháp": row["Phương pháp"],
+                        "Dice": round(row["Dice"], 4),
+                        "IoU": round(row["IoU"], 4),
+                        "Precision": round(row["Precision"], 4),
+                        "Sensitivity": round(row["Sens"], 4),
+                        "Specificity": round(row["Spec"], 4),
+                        "Accuracy": round(row["Acc"], 4),
+                        "AUC": round(row["AUC"], 4),
+                    }
+                    for row in ablation_rows
+                ]
+                st.dataframe(formatted_ablation, width="stretch", hide_index=True)
+
+                if task == "Mạch máu - HRF (đánh giá ngoài)":
+                    st.markdown("##### 2. Ảnh hưởng của chuẩn hóa tỷ lệ không gian trên HRF (3504 × 2336 px)")
+                    fixed_res = _cached_vessel_pipeline(
+                        dataset_name,
+                        image_id,
+                        item["rgb"],
+                        item["fov"],
+                        item["gt"],
+                        min_size=100,
+                        factor=0.4,
+                        clip_limit=2.0,
+                        normalize_scale=False,
+                    )
+                    norm_res = _cached_vessel_pipeline(
+                        dataset_name,
+                        image_id,
+                        item["rgb"],
+                        item["fov"],
+                        item["gt"],
+                        min_size=100,
+                        factor=0.4,
+                        clip_limit=2.0,
+                        normalize_scale=True,
+                    )
+                    hrf_compare = [
+                        {
+                            "Cấu hình tỷ lệ": "Giữ nguyên độ phân giải gốc (3504 × 2336 px, σ=[1.5..3])",
+                            **{k: round(fixed_res["quality"][k], 4) for k in ("Dice", "IoU", "Sens", "Spec", "Acc", "AUC")},
+                        },
+                        {
+                            "Cấu hình tỷ lệ": "Chuẩn hóa tỷ lệ FOV về chuẩn DRIVE (~540 px)",
+                            **{k: round(norm_res["quality"][k], 4) for k in ("Dice", "IoU", "Sens", "Spec", "Acc", "AUC")},
+                        },
+                    ]
+                    st.dataframe(hrf_compare, width="stretch", hide_index=True)
+                st.divider()
+
+            else:
+                st.info("Ảnh này không có bản đánh dấu chuẩn. Bạn vẫn có thể kiểm tra chất lượng ảnh bên dưới.")
+            _render_quality_and_channels_section(item["rgb"], item.get("fov"), q_report)
 
 
 # ==================== REFUGE2 OPTIC DISC, CUP & GLAUCOMA CDR ====================
 elif task == "Đĩa thị & Lõm đĩa thị (Glaucoma) - REFUGE2":
-    st.sidebar.divider()
-    st.sidebar.subheader("Tham số Pipeline Đĩa thị / Lõm đĩa thị")
-    if st.sidebar.button("Đặt lại tham số mặc định", width="stretch", key="reset_refuge"):
+    settings = st.sidebar.expander("Điều chỉnh thuật toán")
+    if settings.button("Đặt lại tham số mặc định", width="stretch", key="reset_refuge"):
         st.session_state["refuge_disc_pct"] = 78.0
         st.session_state["refuge_cup_rel"] = 0.60
         st.session_state["refuge_roi_ratio"] = 0.14
 
-    disc_percentile = st.sidebar.slider(
+    disc_percentile = settings.slider(
         "Phân vị ngưỡng Đĩa thị OD (%)",
         min_value=60.0,
         max_value=92.0,
@@ -762,7 +416,7 @@ elif task == "Đĩa thị & Lõm đĩa thị (Glaucoma) - REFUGE2":
         key="refuge_disc_pct",
         help="Phân vị cường độ sáng trong vùng ROI sau khi đóng hình thái học khử mạch máu.",
     )
-    cup_rel_level = st.sidebar.slider(
+    cup_rel_level = settings.slider(
         "Hệ số ngưỡng Lõm đĩa thị OC",
         min_value=0.35,
         max_value=0.85,
@@ -771,7 +425,7 @@ elif task == "Đĩa thị & Lõm đĩa thị (Glaucoma) - REFUGE2":
         key="refuge_cup_rel",
         help="Mức ngưỡng tương đối kết hợp Otsu bên trong vùng Đĩa thị để tách Lõm đĩa thị.",
     )
-    roi_radius_ratio = st.sidebar.slider(
+    roi_radius_ratio = settings.slider(
         "Bán kính vùng ROI (tỷ lệ theo FOV)",
         min_value=0.10,
         max_value=0.22,
@@ -811,12 +465,7 @@ elif task == "Đĩa thị & Lõm đĩa thị (Glaucoma) - REFUGE2":
     roi_pred = crop_optic_disc_roi(pred_overlay_full, center_xy, roi_r)
 
     tab_cdr, tab_rsteps, tab_rquality = st.tabs(
-        [
-            "1. Phân đoạn Đĩa thị / Lõm đĩa thị & Chỉ số CDR (Glaucoma)",
-            "2. Các bước xử lý trung gian (Pipeline Đĩa thị)",
-            "3. Chất lượng ảnh & Kênh màu",
-        ]
-    )
+        ["Kết quả và tỷ lệ CDR", "Cách xác định đường viền", "Chất lượng ảnh"])
 
     with tab_cdr:
         cols = st.columns(4)
@@ -979,12 +628,7 @@ elif task == "Đĩa thị & Lõm đĩa thị (Glaucoma) - REFUGE2":
 # ==================== IDRiD2 LESION & ANATOMY SEGMENTATION ====================
 elif task == "Ground truth tổn thương/cấu trúc - IDRiD2":
     tab_lesion, tab_atlas, tab_quality = st.tabs(
-        [
-            "1. Khảo sát từng nhãn & Dự đoán Baseline",
-            "2. Bản đồ tổng hợp đa lớp (Ground Truth Atlas)",
-            "3. Chất lượng ảnh & Kênh màu",
-        ]
-    )
+        ["Từng loại tổn thương", "Tất cả vùng đã đánh dấu", "Chất lượng ảnh"])
 
     with tab_lesion:
         c1, c2 = st.columns([1.3, 1.7])
@@ -1228,11 +872,7 @@ elif task == "Ground truth tổn thương/cấu trúc - IDRiD2":
 # ==================== IDRiD2 DR GRADING ====================
 else:
     tab_grading, tab_quality = st.tabs(
-        [
-            "1. Phân độ bệnh võng mạc tiểu đường (DR Grading)",
-            "2. Chất lượng ảnh & Kênh màu",
-        ]
-    )
+        ["Kết quả thử nghiệm", "Chất lượng ảnh"])
 
     with tab_grading:
         green_ch = item["rgb"][:, :, 1]
@@ -1256,7 +896,8 @@ else:
 
         if not grade_model_path.is_file():
             st.warning(
-                "Chưa có mô hình phân độ. Chạy lệnh `py -3.14 train_idrid_models.py --task grading`."
+                "Chưa có mô hình phân độ. Chạy lệnh "
+                "`py -3.14 -m scripts.train_idrid_models --task grading`."
             )
         else:
             features = extract_grading_features(item["image_path"]).reshape(1, -1)

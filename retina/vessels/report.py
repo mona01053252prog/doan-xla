@@ -4,7 +4,6 @@ import csv
 from datetime import datetime
 import html
 import os
-import sys
 from pathlib import Path
 
 import cv2
@@ -13,9 +12,8 @@ from PIL import Image
 from scipy import ndimage
 from skimage.morphology import dilation, disk, skeletonize
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from data_prep import load_split
-from pipeline import create_error_map, metrics, segment
+from ..data.prep import load_split
+from .pipeline import create_error_map, metrics, segment
 
 
 MEASUREMENT_METADATA = [
@@ -214,6 +212,7 @@ def create_report(
     metric_labels_vi = {
         "Dice": ("Hệ số tương đồng Dice (F1-Score)", "Độ trùng khớp tổng thể giữa mạch dự đoán và Ground Truth"),
         "IoU": ("Chỉ số giao trên hợp (Jaccard / IoU)", "Tỷ lệ diện tích vùng giao trên vùng hợp"),
+        "Precision": ("Tỷ lệ tô đúng (Precision)", "Trong các điểm đã tô, tỷ lệ điểm thực sự là mạch máu"),
         "Sens": ("Độ nhạy (Sensitivity / Recall)", "Tỷ lệ pixel mạch máu thực tế được phát hiện đúng"),
         "Spec": ("Độ đặc hiệu (Specificity)", "Tỷ lệ pixel nền võng mạc được loại trừ đúng"),
         "Acc": ("Độ chính xác toàn cục (Accuracy)", "Tỷ lệ phân loại đúng trên toàn vùng FOV"),
@@ -223,7 +222,7 @@ def create_report(
     quality_html = ""
     if quality:
         q_rows = []
-        for key in ("Dice", "IoU", "Sens", "Spec", "Acc", "AUC"):
+        for key in ("Dice", "IoU", "Sens", "Precision", "Spec", "Acc", "AUC"):
             if key not in quality:
                 continue
             val = quality[key]
@@ -498,10 +497,11 @@ def print_result(item, output_dir, measurements, quality):
 
 def main():
     parser = argparse.ArgumentParser(description="Tao bao cao phan tich mach mau DRIVE")
-    parser.add_argument("--root", default=str(Path(__file__).parent / "archive" / "DRIVE"))
+    base = Path(__file__).resolve().parents[2]
+    parser.add_argument("--root", default=str(base / "archive" / "DRIVE"))
     parser.add_argument("--split", choices=("training", "test"), default="training")
     parser.add_argument("--image-id", default=None)
-    parser.add_argument("--output", default=str(Path(__file__).parent / "output" / "medical_reports"))
+    parser.add_argument("--output", default=str(base / "output" / "medical_reports"))
     args = parser.parse_args()
     items = load_split(args.root, args.split)
     image_id = args.image_id or items[0]["id"]

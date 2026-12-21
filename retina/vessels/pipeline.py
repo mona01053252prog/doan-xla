@@ -1,5 +1,5 @@
 """Pipeline phan doan mach mau vong mac (DRIVE/HRF) bang phuong phap co dien.
-Chay: python3 pipeline.py <thu_muc_DRIVE> <thu_muc_ra>
+Chay: python -m retina.vessels.pipeline <thu_muc_DRIVE> <thu_muc_ra>
 Cac buoc: kenh xanh -> CLAHE -> Gaussian Blur -> Frangi -> Otsu -> hinh thai hoc -> danh gia.
 """
 import sys, os, csv
@@ -11,8 +11,7 @@ from sklearn.metrics import roc_auc_score
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from data_prep import load_split
+from ..data.prep import load_split
 
 REFERENCE_FOV_DIAMETER = 540.0
 
@@ -246,6 +245,7 @@ def metrics(pred, gt, score, fov):
     return dict(
         Acc=ratio(tp + tn, tp + tn + fp + fn),
         Sens=ratio(tp, tp + fn),
+        Precision=ratio(tp, tp + fp),
         Spec=ratio(tn, tn + fp),
         Dice=ratio(2 * tp, 2 * tp + fp + fn),
         IoU=ratio(tp, tp + fp + fn),
@@ -278,37 +278,22 @@ def evaluate_single_image_baselines(rgb, gt, fov):
 def evaluate_baselines(train):
     methods = {"Green + CLAHE + Otsu": [], "Frangi + Otsu": [], "Frangi + morphology": []}
     for it in train:
-        g_pred = green_otsu(it["rgb"], it["fov"])
-        g_score = it["rgb"][:, :, 1].astype(float) / 255.0
-        methods["Green + CLAHE + Otsu"].append(
-            metrics(g_pred, it["gt"], g_score, it["fov"])
-        )
-
-        v, fov_in = vesselness(it["rgb"], it["fov"])
-        v = v / (v[fov_in].max() + 1e-9)
-        t = 0.4 * threshold_otsu(np.sqrt(v[fov_in]))
-        raw_pred = (np.sqrt(v) > t) & fov_in
-        methods["Frangi + Otsu"].append(
-            metrics(raw_pred, it["gt"], v, it["fov"])
-        )
-
-        full_pred = remove_small_components(opening(raw_pred, disk(1)), 100)
-        methods["Frangi + morphology"].append(
-            metrics(full_pred, it["gt"], v, it["fov"])
-        )
+        rows = evaluate_single_image_baselines(it["rgb"], it["gt"], it["fov"])
+        for results, row in zip(methods.values(), rows, strict=True):
+            results.append({k: v for k, v in row.items() if k != "Phương pháp"})
     return methods
 
 
 if __name__ == "__main__":
     if len(sys.argv) == 1:
-        base = os.path.dirname(os.path.abspath(__file__))
+        base = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         root = os.path.join(base, "archive", "DRIVE")
         out = os.path.join(base, "output")
     elif len(sys.argv) == 3:
         root, out = sys.argv[1], sys.argv[2]
     else:
         raise SystemExit(
-            "Cach dung: python pipeline.py <thu_muc_DRIVE> <thu_muc_ra>"
+            "Cach dung: python -m retina.vessels.pipeline <thu_muc_DRIVE> <thu_muc_ra>"
         )
     os.makedirs(out + "/test_masks", exist_ok=True)
     train, test = load_split(root, "training"), load_split(root, "test")
@@ -317,7 +302,7 @@ if __name__ == "__main__":
         m, v = segment(it['rgb'], it['fov'])
         r = metrics(m, it['gt'], v, it['fov']); r['id'] = it['id']; rows.append(r)
         if len(show) < 3: show.append((it, m))
-    keys = ["Acc", "Sens", "Spec", "Dice", "IoU", "AUC"]
+    keys = ["Acc", "Sens", "Precision", "Spec", "Dice", "IoU", "AUC"]
     with open(out + "/metrics_train.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=["id"] + keys); w.writeheader(); w.writerows(rows)
     print("Trung binh tren 20 anh train:")

@@ -5,28 +5,40 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from data_prep import list_refuge2, load_refuge2_item
-from image_quality import assess_image_quality, image_quality_indicators
-from idrid_models import (
+from retina.data.prep import list_refuge2, load_refuge2_item
+from retina.vessels.quality import assess_image_quality, image_quality_indicators
+from retina.idrid.models import (
     extract_grading_features,
     grade_metrics,
     grading_paths,
     lesion_pixel_features,
 )
-from idrid_outputs import save_idrid_visualizations
-from idrid_lesion_model import predict_lesion_mask
-from medical_report import render_skeleton_topology, vessel_measurements
-from pipeline import (
+from retina.idrid.outputs import save_idrid_visualizations
+from retina.idrid.lesion_model import predict_lesion_mask
+from retina.vessels.report import render_skeleton_topology, vessel_measurements
+from retina.vessels.pipeline import (
+    evaluate_baselines, evaluate_single_image_baselines,
     create_error_map,
     metrics,
     remove_small_components,
     segment_with_steps,
 )
-from refuge_pipeline import compute_cdr_metrics, segment_od_oc_with_steps
+from retina.optic_disc.pipeline import compute_cdr_metrics, segment_od_oc_with_steps
 from sklearn.ensemble import RandomForestClassifier
 
 
 class AnalysisHelperTests(unittest.TestCase):
+    def test_baseline_auc_and_precision(self):
+        gt = np.zeros((64, 64), bool)
+        gt[:, 29:34] = True
+        rgb = np.repeat(np.where(gt, 20, 170).astype(np.uint8)[..., None], 3, axis=2)
+        item = dict(rgb=rgb, gt=gt, fov=np.ones_like(gt))
+        single = evaluate_single_image_baselines(**item)[0]
+        batch = evaluate_baselines([item])["Green + CLAHE + Otsu"][0]
+        self.assertEqual(single["AUC"], 1.0)
+        self.assertEqual(batch["AUC"], single["AUC"])
+        self.assertAlmostEqual(metrics(item["fov"], gt, gt, item["fov"])["Precision"], gt.mean())
+
     def test_metrics_for_perfect_prediction(self):
         target = np.array([[True, False], [False, True]])
         result = metrics(

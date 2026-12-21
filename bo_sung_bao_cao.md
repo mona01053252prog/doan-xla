@@ -15,9 +15,9 @@ Bổ sung các phần còn thiếu để báo cáo thể hiện đầy đủ:
 Không nên tự viết một thuật toán giả khác với chương trình trong folder. Báo cáo
 cần được đối chiếu trực tiếp với:
 
-- `data_prep.py`: đọc ảnh, mask FOV và Ground Truth;
-- `pipeline.py`: tiền xử lý, Frangi, Otsu, hậu xử lý và đánh giá;
-- `tune.py`: thử `factor` và `min_size`.
+- `retina/data/prep.py`: đọc ảnh, mask FOV và Ground Truth;
+- `retina/vessels/pipeline.py`: tiền xử lý, Frangi, Otsu, hậu xử lý và đánh giá;
+- `scripts/tune.py`: thử `factor` và `min_size`.
 
 Pseudo-code chỉ là bản tóm tắt để người đọc dễ theo dõi, không phải bằng chứng
 thực nghiệm. Nếu không bị yêu cầu riêng, có thể bỏ pseudo-code và đưa các đoạn
@@ -26,7 +26,7 @@ văn bản.
 
 ### 1.1. Các đoạn code thực tế cần trích vào phụ lục
 
-Trích nguyên văn hoặc gần nguyên văn các hàm sau từ `pipeline.py`, không tự
+Trích nguyên văn hoặc gần nguyên văn các hàm sau từ `retina/vessels/pipeline.py`, không tự
 đổi tham số:
 
 ```python
@@ -93,7 +93,7 @@ t = 0.4 * threshold_otsu(np.sqrt(v[fov_in]))
 
 ### 1.2. Code đọc dữ liệu cần được mô tả đúng
 
-Từ `data_prep.py`, báo cáo cần nói rõ `load_split()` đọc:
+Từ `retina/data/prep.py`, báo cáo cần nói rõ `load_split()` đọc:
 
 ```python
 rgb = np.array(Image.open(p).convert("RGB"))
@@ -110,7 +110,7 @@ Dice/IoU khi không có file Ground Truth.
 - Trong phụ lục: đưa code thật của `vesselness()`, `segment()`,
   `metrics()` và phần đọc dữ liệu.
 - Chỉ thêm pseudo-code nếu giảng viên yêu cầu riêng; nếu thêm, phải sinh
-  trực tiếp từ code thật và kiểm tra từng dòng với `pipeline.py`.
+  trực tiếp từ code thật và kiểm tra từng dòng với `retina/vessels/pipeline.py`.
 
 ---
 
@@ -173,7 +173,7 @@ File kết quả hiện có:
 
 ## 4. Bổ sung phân tích độ nhạy tham số
 
-Đưa kết quả từ `tune.py` vào báo cáo, không chỉ để trong code.
+Đưa kết quả từ `scripts/tune.py` vào báo cáo, không chỉ để trong code.
 
 Các tham số đã thử:
 
@@ -297,10 +297,10 @@ Thêm một mục ngắn:
   Ground Truth và dự đoán được ghi nhãn riêng. Hình Ground Truth được lưu tại
   `output/idrid2/<split>/<label>/`; hình dự đoán lưu tại
   `output/idrid2/inference/<split>/<label>/`.
-- `image_quality.py` tính độ sáng, tương phản, tỷ lệ pixel tối/sáng, phương
+- `retina/vessels/quality.py` tính độ sáng, tương phản, tỷ lệ pixel tối/sáng, phương
   sai Laplacian và một proxy tần số cao. Đây là chỉ báo mô tả ảnh, không phải
   kết luận ảnh có nhiễu hay không; code không tự động khử nhiễu.
-- Chạy `python evaluate_hrf.py` để đánh giá toàn bộ HRF bằng pipeline mạch hiện
+- Chạy `python -m scripts.evaluate_hrf` để đánh giá toàn bộ HRF bằng pipeline mạch hiện
   tại. Kết quả theo từng ảnh được ghi vào
   `output/hrf_external_metrics.csv`; không chọn tham số dựa trên HRF.
 - Đánh giá toàn bộ 45 ảnh HRF với tham số cố định hiện cho Dice trung bình
@@ -353,8 +353,8 @@ Các summary và metric từng ảnh được lưu tại `output/idrid2/evaluati
 Lệnh tái tạo các kết quả:
 
 ```powershell
-py -3.14 train_idrid_models.py --task grading --jobs 1
-py -3.14 train_idrid_models.py --task lesions --jobs -1
+py -3.14 -m scripts.train_idrid_models --task grading --jobs 1
+py -3.14 -m scripts.train_idrid_models --task lesions --jobs -1
 ```
 
 ---
@@ -457,18 +457,18 @@ Khi vẽ chính thức trong Word/PowerPoint, thay các ký hiệu văn bản b�
 
 | Khối trên sơ đồ | Code nguồn |
 |---|---|
-| Đọc ảnh, FOV, Ground Truth | `data_prep.py -> load_split()` |
-| Green channel, CLAHE, Gaussian Blur | `pipeline.py -> vesselness()` |
-| Erode FOV | `pipeline.py -> vesselness()` |
-| Frangi đa tỷ lệ | `pipeline.py -> vesselness()` |
-| Chuẩn hóa, căn bậc hai, Otsu | `pipeline.py -> segment()` |
-| Opening, xóa vùng nhỏ | `pipeline.py -> segment()` |
-| Metrics | `pipeline.py -> metrics()` |
-| Thử factor và min_size | `tune.py` |
+| Đọc ảnh, FOV, Ground Truth | `retina/data/prep.py -> load_split()` |
+| Green channel, CLAHE, Gaussian Blur | `retina/vessels/pipeline.py -> vesselness()` |
+| Erode FOV | `retina/vessels/pipeline.py -> vesselness()` |
+| Frangi đa tỷ lệ | `retina/vessels/pipeline.py -> vesselness()` |
+| Chuẩn hóa, căn bậc hai, Otsu | `retina/vessels/pipeline.py -> segment()` |
+| Opening, xóa vùng nhỏ | `retina/vessels/pipeline.py -> segment()` |
+| Metrics | `retina/vessels/pipeline.py -> metrics()` |
+| Thử factor và min_size | `scripts/tune.py` |
 
-Không vẽ bước không có trong code. Đặc biệt, `data_prep.py` có hàm
+Không vẽ bước không có trong code. Đặc biệt, `retina/data/prep.py` có hàm
 `preprocess()` để tạo ảnh minh họa, nhưng pipeline phân đoạn chính sử dụng
-`vesselness()` trong `pipeline.py`; sơ đồ phải lấy `pipeline.py` làm nguồn
+`vesselness()` trong `retina/vessels/pipeline.py`; sơ đồ phải lấy `retina/vessels/pipeline.py` làm nguồn
 chuẩn.
 
 Tên hình đề xuất:
@@ -487,7 +487,7 @@ File sơ đồ SVG đã tạo để tham khảo:
 - [ ] Đã có flowchart kỹ thuật với oval, bình hành, chữ nhật và hình thoi.
 - [ ] Flowchart có luồng lặp xử lý từng ảnh và nhánh training/test.
 - [ ] Mỗi khối trong flowchart đều đối chiếu được với code thật.
-- [ ] Không vẽ bước không tồn tại trong `pipeline.py`.
+- [ ] Không vẽ bước không tồn tại trong `retina/vessels/pipeline.py`.
 - [ ] Đã đưa các đoạn code thật, ngắn và cốt lõi vào phần phương pháp.
 - [ ] Đã đưa code đầy đủ vào phụ lục thay vì dán toàn bộ vào chương chính.
 - [ ] Đã giải thích vì sao chọn Frangi.
@@ -498,3 +498,25 @@ File sơ đồ SVG đã tạo để tham khảo:
 - [ ] Đã phân tích ảnh tốt, ảnh trung bình và ảnh kém.
 - [ ] Đã nêu hạn chế và hướng phát triển.
 - [ ] Sơ đồ flowchart khớp với code thực tế.
+
+## Đối chiếu hai cấu hình trên 45 ảnh HRF
+
+Đối chiếu theo mã ảnh trong `output/hrf_external_metrics.csv` (kết quả gốc đã lưu)
+và `output/hrf_normalized_metrics.csv` (chạy lại với chuẩn hóa). Mỗi ảnh có
+trọng số bằng nhau. Không cộng gộp điểm ảnh của cả bộ.
+
+| Cấu hình | Dice | IoU | Độ nhạy | Độ đặc hiệu | AUC |
+|---|---:|---:|---:|---:|---:|
+| Độ phân giải gốc | 0.3294 | 0.1990 | 0.8199 | 0.6817 | 0.7932 |
+| Chuẩn hóa đường kính vùng quan sát về khoảng 540 px | 0.6112 | 0.4436 | 0.7040 | 0.9398 | 0.9302 |
+
+Dice tăng trên 45/45 ảnh. Theo nhóm tên tệp, Dice trung bình của dr tăng
+từ 0.2917 lên 0.5535, g từ 0.3017 lên 0.6076 và h từ 0.3949 lên 0.6724.
+Chuẩn hóa giúp giảm tỷ lệ nhận nhầm nền thành mạch nhưng làm bỏ sót nhiều
+điểm mạch hơn. Precision sau chuẩn hóa đạt 0.5557. Chưa thể kết luận các
+mạch bị bỏ sót chủ yếu là mạch nhỏ nếu chưa phân tích theo đường kính.
+
+Đây là so sánh bổ sung sau khi đã xem kết quả HRF ban đầu. Giữ cả hai dòng
+khi trình bày. Cần một bộ dữ liệu độc lập mới để xác nhận cấu hình được chọn.
+
+Chạy lại từ thư mục gốc với `python -m scripts.evaluate_hrf --normalize-scale`.

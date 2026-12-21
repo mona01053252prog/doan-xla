@@ -241,14 +241,14 @@ def preprocess(rgb, fov):
 
 if __name__ == "__main__":
     if len(sys.argv) == 1:
-        base = os.path.dirname(os.path.abspath(__file__))
+        base = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         root = os.path.join(base, "archive", "DRIVE")
         out = os.path.join(base, "output")
     elif len(sys.argv) == 3:
         root, out = sys.argv[1], sys.argv[2]
     else:
         raise SystemExit(
-            "Cach dung: python data_prep.py <thu_muc_DRIVE> <thu_muc_ra>"
+            "Cach dung: python -m retina.data.prep <thu_muc_DRIVE> <thu_muc_ra>"
         )
     os.makedirs(out, exist_ok=True)
     train, test = load_split(root, "training"), load_split(root, "test")

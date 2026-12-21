@@ -9,15 +9,15 @@ import joblib
 import numpy as np
 from sklearn.metrics import confusion_matrix
 
-from data_prep import list_idrid_segmentation
-from idrid_lesion_model import (
+from retina.data.prep import list_idrid_segmentation
+from retina.idrid.lesion_model import (
     LESION_LABELS,
     collect_pixel_samples,
     evaluate_lesion_models,
     fit_lesion_models,
     save_lesion_models,
 )
-from idrid_models import (
+from retina.idrid.models import (
     TARGET_COLUMNS,
     extract_grading_features,
     fit_grade_model,
@@ -170,7 +170,7 @@ def _train_lesions(root, output_dir, jobs):
 
 
 def main():
-    base = Path(__file__).resolve().parent
+    base = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(
         description="Train IDRiD2 research baselines; preserve official test splits."
     )

@@ -5,4 +5,4 @@ scikit-learn
 matplotlib
 Pillow
 scipy
-streamlit
+streamlit>=1.67,<2

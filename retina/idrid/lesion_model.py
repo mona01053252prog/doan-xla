@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image
 from sklearn.ensemble import RandomForestClassifier
 
-from idrid_models import lesion_metrics, lesion_pixel_features
+from .models import lesion_metrics, lesion_pixel_features
 
 
 LESION_LABELS = ("MA", "HE", "EX", "SE")

@@ -1,0 +1,10 @@
+archive/
+output/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*.joblib
+*.pth
+*.pt
+*.h5
+*.onnx
